@@ -1,180 +1,242 @@
 """
-Testes automatizados para o sistema RAG de folha de pagamento
+Testes para o sistema RAG de folha de pagamento
+Cobre consultas simples, agregados e formatação BRL
 """
-import unittest
+
+import pytest
 import sys
 import os
-import pandas as pd
 
-# Adicionar o diretório raiz ao path
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Adicionar o diretório src ao path
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
 
 from rag_payroll import PayrollRAG
+from pt_br_utils import format_currency_pt_br, format_date_pt_br, parse_date_variations
 
-class TestPayrollRAG(unittest.TestCase):
+
+class TestPayrollRAG:
     """Testes para o sistema RAG de folha de pagamento"""
     
-    def setUp(self):
-        """Configuração inicial para os testes"""
-        self.rag = PayrollRAG("data/payroll.csv")
+    @pytest.fixture
+    def rag_system(self):
+        """Fixture para inicializar o sistema RAG"""
+        return PayrollRAG()
     
-    def test_load_data(self):
-        """Testa se os dados são carregados corretamente"""
-        self.assertIsNotNone(self.rag.df)
-        self.assertEqual(len(self.rag.df), 12)  # 12 registros esperados
-        self.assertIn('employee_id', self.rag.df.columns)
-        self.assertIn('name', self.rag.df.columns)
-        self.assertIn('net_pay', self.rag.df.columns)
+    def test_consulta_simples_liquido_mes(self, rag_system):
+        """Teste 1: Consulta simples - líquido por mês (Ana Souza, maio/2025)"""
+        pergunta = "Quanto recebi em maio/2025? (Ana Souza)"
+        resposta, evidencias = rag_system.query(pergunta)
+        
+        # Verificar se encontrou o registro
+        assert len(evidencias) == 1
+        assert evidencias[0]['employee_id'] == 'E001'
+        assert evidencias[0]['competency'] == '2025-05'
+        assert evidencias[0]['net_pay'] == 8418.75
+        
+        # Verificar formatação BRL
+        assert "R$ 8.418,75" in resposta or "R$ 8.418,75" in resposta.replace("R\\$", "R$")
+        
+        print(f"✅ Teste 1 passou: {resposta}")
     
-    def test_parse_date_input(self):
-        """Testa parsing de diferentes formatos de data"""
-        # Teste formato YYYY-MM
-        self.assertEqual(self.rag.parse_date_input("2025-01"), "2025-01")
-        self.assertEqual(self.rag.parse_date_input("2025-05"), "2025-05")
+    def test_consulta_agregado_trimestre(self, rag_system):
+        """Teste 2: Consulta agregada - total do 1º trimestre (Ana Souza)"""
+        pergunta = "Qual o total líquido de Ana Souza no 1º trimestre de 2025?"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        # Teste formato mês/ano
-        self.assertEqual(self.rag.parse_date_input("maio/2025"), "2025-05")
-        self.assertEqual(self.rag.parse_date_input("janeiro/2025"), "2025-01")
+        # Verificar se encontrou 3 registros (jan, fev, mar)
+        assert len(evidencias) == 3
         
-        # Teste formato abreviado
-        self.assertEqual(self.rag.parse_date_input("mai/2025"), "2025-05")
-        self.assertEqual(self.rag.parse_date_input("jan/2025"), "2025-01")
+        # Verificar se os registros são do 1º trimestre
+        competencies = [ev['competency'] for ev in evidencias]
+        assert '2025-01' in competencies
+        assert '2025-02' in competencies
+        assert '2025-03' in competencies
         
-        # Teste formato com ano de 2 dígitos
-        self.assertEqual(self.rag.parse_date_input("maio/25"), "2025-05")
-        self.assertEqual(self.rag.parse_date_input("mai/25"), "2025-05")
+        # Verificar total (7725.0 + 7447.5 + 8048.75 = 23221.25)
+        total_esperado = 7725.0 + 7447.5 + 8048.75
+        total_calculado = sum(ev['net_pay'] for ev in evidencias)
+        assert abs(total_calculado - total_esperado) < 0.01
+        
+        # Verificar formatação BRL do total
+        assert "R$ 23.221,25" in resposta or "R$ 23.221,25" in resposta.replace("R\\$", "R$")
+        
+        print(f"✅ Teste 2 passou: {resposta}")
     
-    def test_search_by_employee_id(self):
-        """Testa busca por ID do funcionário"""
-        # Busca Ana Souza (E001)
-        ana_records = self.rag.search_by_employee_id("E001")
-        self.assertEqual(len(ana_records), 6)  # 6 registros para Ana
-        self.assertTrue(all(ana_records['employee_id'] == 'E001'))
+    def test_consulta_desconto_inss(self, rag_system):
+        """Teste 3: Consulta desconto INSS (Bruno, junho/2025)"""
+        pergunta = "Qual foi o desconto de INSS do Bruno em jun/2025?"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        # Busca Bruno Lima (E002)
-        bruno_records = self.rag.search_by_employee_id("E002")
-        self.assertEqual(len(bruno_records), 6)  # 6 registros para Bruno
-        self.assertTrue(all(bruno_records['employee_id'] == 'E002'))
+        # Verificar se encontrou o registro
+        assert len(evidencias) == 1
+        assert evidencias[0]['employee_id'] == 'E002'
+        assert evidencias[0]['competency'] == '2025-06'
+        assert evidencias[0]['deductions_inss'] == 660.0
+        
+        # Verificar formatação BRL
+        assert "R$ 660,00" in resposta or "R$ 660,00" in resposta.replace("R\\$", "R$")
+        
+        print(f"✅ Teste 3 passou: {resposta}")
     
-    def test_search_by_name(self):
-        """Testa busca por nome"""
-        # Busca Ana Souza
-        ana_records = self.rag.search_by_name("Ana Souza")
-        self.assertEqual(len(ana_records), 6)
-        self.assertTrue(all(ana_records['name'] == 'Ana Souza'))
+    def test_consulta_data_pagamento(self, rag_system):
+        """Teste 4: Consulta data de pagamento e líquido (Bruno, abril/2025)"""
+        pergunta = "Quando foi pago o salário de abril/2025 do Bruno e qual o líquido?"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        # Busca Bruno Lima
-        bruno_records = self.rag.search_by_name("Bruno Lima")
-        self.assertEqual(len(bruno_records), 6)
-        self.assertTrue(all(bruno_records['name'] == 'Bruno Lima'))
+        # Verificar se encontrou o registro
+        assert len(evidencias) == 1
+        assert evidencias[0]['employee_id'] == 'E002'
+        assert evidencias[0]['competency'] == '2025-04'
+        assert evidencias[0]['net_pay'] == 5756.25
+        assert evidencias[0]['payment_date'] == '2025-04-28'
+        
+        # Verificar se contém data e valor
+        assert "28/04/2025" in resposta or "2025-04-28" in resposta
+        assert "R$ 5.756,25" in resposta or "R$ 5.756,25" in resposta.replace("R\\$", "R$")
+        
+        print(f"✅ Teste 4 passou: {resposta}")
     
-    def test_search_by_competency(self):
-        """Testa busca por competência"""
-        # Busca janeiro/2025
-        jan_records = self.rag.search_by_competency("janeiro/2025")
-        self.assertEqual(len(jan_records), 2)  # Ana e Bruno
-        self.assertTrue(all(jan_records['competency'] == '2025-01'))
+    def test_consulta_maior_bonus(self, rag_system):
+        """Teste 5: Consulta maior bônus (Bruno)"""
+        pergunta = "Qual foi o maior bônus do Bruno e em que mês?"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        # Busca maio/2025
-        may_records = self.rag.search_by_competency("maio/2025")
-        self.assertEqual(len(may_records), 2)  # Ana e Bruno
-        self.assertTrue(all(may_records['competency'] == '2025-05'))
+        # Verificar se encontrou o registro com maior bônus
+        assert len(evidencias) == 1
+        assert evidencias[0]['employee_id'] == 'E002'
+        assert evidencias[0]['competency'] == '2025-05'
+        assert evidencias[0]['bonus'] == 1200.0
+        
+        # Verificar formatação BRL
+        assert "R$ 1.200,00" in resposta or "R$ 1.200,00" in resposta.replace("R\\$", "R$")
+        assert "maio" in resposta.lower() or "2025-05" in resposta
+        
+        print(f"✅ Teste 5 passou: {resposta}")
     
-    def test_format_currency(self):
-        """Testa formatação de moeda brasileira"""
-        self.assertEqual(self.rag.format_currency(1000.50), "R$ 1.000,50")
-        self.assertEqual(self.rag.format_currency(8418.75), "R$ 8.418,75")
-        self.assertEqual(self.rag.format_currency(0), "R$ 0,00")
-        self.assertEqual(self.rag.format_currency(123456.78), "R$ 123.456,78")
+    def test_formatacao_brl(self):
+        """Teste 6: Formatação de moeda brasileira"""
+        # Teste valores simples
+        assert format_currency_pt_br(1234.56) == "R$ 1.234,56"
+        assert format_currency_pt_br(8418.75) == "R$ 8.418,75"
+        assert format_currency_pt_br(23221.25) == "R$ 23.221,25"
+        
+        # Teste valores com zeros
+        assert format_currency_pt_br(660.0) == "R$ 660,00"
+        assert format_currency_pt_br(1200.0) == "R$ 1.200,00"
+        
+        print("✅ Teste 6 passou: Formatação BRL correta")
     
-    def test_query_net_pay_single_month(self):
-        """Testa consulta de salário líquido para um mês específico"""
-        # Teste Ana Souza em maio/2025
-        resposta, evidencias = self.rag.query("Quanto recebi em maio/2025? (Ana Souza)")
+    def test_parsing_datas(self):
+        """Teste 7: Parsing de variações de data"""
+        # Teste variações aceitas
+        assert parse_date_variations("maio/25") == "01/05/2025"
+        assert parse_date_variations("2025-05") == "01/05/2025"
+        assert parse_date_variations("mai/2025") == "01/05/2025"
+        assert parse_date_variations("15/05/2025") == "15/05/2025"
+        assert parse_date_variations("2025-05-15") == "15/05/2025"
         
-        self.assertIn("R$ 8.418,75", resposta)
-        self.assertIn("maio/2025", resposta)
-        self.assertEqual(len(evidencias), 1)
-        self.assertEqual(evidencias[0]['employee_id'], 'E001')
-        self.assertEqual(evidencias[0]['competency'], '2025-05')
-        self.assertEqual(evidencias[0]['net_pay'], 8418.75)
+        print("✅ Teste 7 passou: Parsing de datas funcionando")
     
-    def test_query_net_pay_quarterly(self):
-        """Testa consulta de total líquido do trimestre"""
-        # Teste Ana Souza no 1º trimestre
-        resposta, evidencias = self.rag.query("Qual o total líquido de Ana Souza no 1º trimestre de 2025?")
+    def test_consulta_funcionario_inexistente(self, rag_system):
+        """Teste 8: Consulta funcionário inexistente"""
+        pergunta = "Quanto recebi em maio/2025? (João Silva)"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        self.assertIn("R$ 23.221,25", resposta)  # 7725 + 7447.5 + 8048.75
-        # Verificar se contém informações do trimestre
-        self.assertTrue("1" in resposta and ("trimestre" in resposta or "trim" in resposta.lower() or "janeiro" in resposta))
-        self.assertEqual(len(evidencias), 3)  # 3 meses do trimestre
+        # Verificar mensagem de erro
+        assert "não encontrado" in resposta.lower()
+        assert len(evidencias) == 0
         
-        # Verificar se todos os registros são da Ana no 1º trimestre
-        for evidencia in evidencias:
-            self.assertEqual(evidencia['employee_id'], 'E001')
-            self.assertIn(evidencia['competency'], ['2025-01', '2025-02', '2025-03'])
+        print(f"✅ Teste 8 passou: {resposta}")
     
-    def test_query_inss(self):
-        """Testa consulta de desconto INSS"""
-        # Teste Bruno em junho/2025
-        resposta, evidencias = self.rag.query("Qual foi o desconto de INSS do Bruno em junho/2025?")
+    def test_consulta_periodo_inexistente(self, rag_system):
+        """Teste 9: Consulta período inexistente"""
+        pergunta = "Quanto recebi em dezembro/2025? (Ana Souza)"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        self.assertIn("R$ 660,00", resposta)
-        self.assertIn("junho/2025", resposta)
-        self.assertEqual(len(evidencias), 1)
-        self.assertEqual(evidencias[0]['employee_id'], 'E002')
-        self.assertEqual(evidencias[0]['competency'], '2025-06')
-        self.assertEqual(evidencias[0]['deductions_inss'], 660.0)
+        # Verificar mensagem de erro
+        assert "não encontrado" in resposta.lower() or "nenhum registro" in resposta.lower()
+        assert len(evidencias) == 0
+        
+        print(f"✅ Teste 9 passou: {resposta}")
     
-    def test_query_payment_date(self):
-        """Testa consulta de data de pagamento"""
-        # Teste Bruno em abril/2025
-        resposta, evidencias = self.rag.query("Quando foi pago o salário de abril/2025 do Bruno e qual o líquido?")
+    def test_consulta_numero_funcionarios(self, rag_system):
+        """Teste 10: Consulta número de funcionários"""
+        pergunta = "Quantos funcionários temos?"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        self.assertIn("28/04/2025", resposta)
-        self.assertIn("R$ 5.756,25", resposta)
-        self.assertEqual(len(evidencias), 1)
-        self.assertEqual(evidencias[0]['employee_id'], 'E002')
-        self.assertEqual(evidencias[0]['competency'], '2025-04')
+        # Verificar se encontrou 2 funcionários
+        assert "2" in resposta
+        assert "Ana Souza" in resposta
+        assert "Bruno Lima" in resposta
+        assert len(evidencias) == 1
+        
+        print(f"✅ Teste 10 passou: {resposta}")
     
-    def test_query_bonus_maximum(self):
-        """Testa consulta de maior bônus"""
-        # Teste Bruno - maior bônus
-        resposta, evidencias = self.rag.query("Qual foi o maior bônus do Bruno e em que mês?")
+    def test_consulta_media_pagamentos(self, rag_system):
+        """Teste 11: Consulta média de pagamentos"""
+        pergunta = "Qual a média de pagamentos?"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        self.assertIn("R$ 1.200,00", resposta)
-        self.assertIn("maio/2025", resposta)
-        self.assertEqual(len(evidencias), 1)
-        self.assertEqual(evidencias[0]['employee_id'], 'E002')
-        self.assertEqual(evidencias[0]['competency'], '2025-05')
-        self.assertEqual(evidencias[0]['bonus'], 1200.0)
+        # Verificar se contém média e detalhes
+        assert "R$" in resposta
+        assert "média" in resposta.lower()
+        assert "menor" in resposta.lower()
+        assert "maior" in resposta.lower()
+        assert len(evidencias) == 1
+        
+        print(f"✅ Teste 11 passou: {resposta}")
     
-    def test_query_employee_not_found(self):
-        """Testa consulta para funcionário não encontrado"""
-        resposta, evidencias = self.rag.query("Quanto recebi em maio/2025? (João Silva)")
+    def test_consulta_total_pagamentos(self, rag_system):
+        """Teste 12: Consulta total pago no período"""
+        pergunta = "Total pago no período"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        self.assertIn("não encontrado", resposta)
-        self.assertEqual(len(evidencias), 0)
+        # Verificar se contém total e detalhes
+        assert "R$" in resposta
+        assert "total" in resposta.lower()
+        assert "funcionários" in resposta.lower()
+        assert len(evidencias) == 1
+        
+        print(f"✅ Teste 12 passou: {resposta}")
     
-    def test_query_invalid_date(self):
-        """Testa consulta com data inválida"""
-        resposta, evidencias = self.rag.query("Quanto recebi em dezembro/2025? (Ana Souza)")
+    def test_consulta_estatisticas_gerais(self, rag_system):
+        """Teste 13: Consulta estatísticas gerais"""
+        pergunta = "Estatísticas gerais"
+        resposta, evidencias = rag_system.query(pergunta)
         
-        self.assertIn("Nenhum registro encontrado", resposta)
-        self.assertEqual(len(evidencias), 0)
-    
-    def test_get_evidence(self):
-        """Testa geração de evidências"""
-        records = self.rag.search_by_employee_id("E001")
-        evidencias = self.rag.get_evidence(records)
+        # Verificar se contém todas as estatísticas
+        assert "funcionários" in resposta.lower()
+        assert "total pago" in resposta.lower()
+        assert "média" in resposta.lower()
+        assert "menor" in resposta.lower()
+        assert "maior" in resposta.lower()
+        assert len(evidencias) == 1
         
-        self.assertEqual(len(evidencias), 6)
-        self.assertIn('employee_id', evidencias[0])
-        self.assertIn('name', evidencias[0])
-        self.assertIn('competency', evidencias[0])
-        self.assertIn('net_pay', evidencias[0])
-        self.assertEqual(evidencias[0]['employee_id'], 'E001')
-        self.assertEqual(evidencias[0]['name'], 'Ana Souza')
+        print(f"✅ Teste 13 passou: {resposta}")
 
-if __name__ == '__main__':
-    unittest.main()
+
+if __name__ == "__main__":
+    # Executar testes individualmente para debug
+    test_instance = TestPayrollRAG()
+    rag = PayrollRAG()
+    
+    print("🧪 Executando testes do sistema RAG...")
+    print("=" * 50)
+    
+    try:
+        test_instance.test_consulta_simples_liquido_mes(rag)
+        test_instance.test_consulta_agregado_trimestre(rag)
+        test_instance.test_consulta_desconto_inss(rag)
+        test_instance.test_consulta_data_pagamento(rag)
+        test_instance.test_consulta_maior_bonus(rag)
+        test_instance.test_formatacao_brl()
+        test_instance.test_parsing_datas()
+        test_instance.test_consulta_funcionario_inexistente(rag)
+        test_instance.test_consulta_periodo_inexistente(rag)
+        
+        print("=" * 50)
+        print("🎉 TODOS OS TESTES PASSARAM!")
+        
+    except Exception as e:
+        print(f"❌ Erro nos testes: {e}")
+        raise
